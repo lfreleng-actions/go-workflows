@@ -791,7 +791,7 @@ jobs:
       - name: 'Gather build metadata'
         id: metadata
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/build-metadata-action@246e0e91e9c40ce26fc7bb020365f7a6b94784f1  # v0.13.3
+        uses: lfreleng-actions/build-metadata-action@826dc7096ecf46b66b0a01d5c1546368ba928bb1  # v0.13.5
         with:
           path_prefix: ${{ inputs.path_prefix }}
 
