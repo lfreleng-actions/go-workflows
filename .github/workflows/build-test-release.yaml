@@ -1908,7 +1908,7 @@ jobs:
 
       - name: 'Attach release artefacts'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/release-assets-action@0ecf15d765d7898fdd31465516294a1fd2b50358  # v0.1.6
+        uses: lfreleng-actions/release-assets-action@93cdb55d4a7894b806288b12d9df384976b28c62  # v0.1.7
         with:
           asset_paths: '["dist/**"]'
           release_tag: ${{ needs.tag-validate.outputs.tag }}
