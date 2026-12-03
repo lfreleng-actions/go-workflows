@@ -570,7 +570,7 @@ jobs:
       # boolean input, which GitHub types at the call.
       - name: 'Validate Grype inputs'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/grype-scan-action@f65dca2762823cfc8f376e32fee9baa6f3292696  # v0.6.2
+        uses: lfreleng-actions/grype-scan-action@e8005f67585645ecf0af87d83a05dedab214f00f  # v0.6.3
         with:
           validate-only: 'true'
           fail-on: ${{ inputs.grype_fail_on }}
@@ -1520,7 +1520,7 @@ jobs:
       - name: 'Grype audit SBOM'
         id: grype-audit
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/grype-scan-action@f65dca2762823cfc8f376e32fee9baa6f3292696  # v0.6.2
+        uses: lfreleng-actions/grype-scan-action@e8005f67585645ecf0af87d83a05dedab214f00f  # v0.6.3
         with:
           sbom: 'sbom-cyclonedx.json'
           fail-on: ${{ inputs.grype_fail_on }}
