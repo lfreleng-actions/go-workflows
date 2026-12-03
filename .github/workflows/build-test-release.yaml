@@ -1044,7 +1044,7 @@ jobs:
         if: needs.release-matrix.outputs.build_binary == 'true'
         id: build
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/go-build-action@3d522c8c430830f69980ccf271bf6f071981ca1e  # v0.0.4
+        uses: lfreleng-actions/go-build-action@bca043f0b2536972b8d520df7a4ee4dbd2c3e183  # v0.0.5
         with:
           go_version: ${{ inputs.go_version }}
           path_prefix: ${{ inputs.path_prefix }}
