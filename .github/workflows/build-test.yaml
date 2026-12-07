@@ -386,7 +386,7 @@ on:
         required: false
         type: string
         # yamllint disable-line rule:line-length
-        default: 'lfreleng-actions//.github/harden-runner/lfreleng-actions/allow_list.txt@00a7b25f214dc5455fca393c3013eccb83f8452d'  # v0.23.2
+        default: 'lfreleng-actions//.github/harden-runner/lfreleng-actions/allow_list.txt@92d676d006ece545f46a3ce022d13c5da01e36a7'  # v0.23.3
       harden_runner_supplemental_allowlist:
         description: >-
           Extra harden-runner allow-list merged with
