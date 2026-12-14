@@ -1146,7 +1146,7 @@ jobs:
       # via the action's permit_fail input.
       - name: 'Audit dependencies'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/go-audit-action@ae0b70f3e398100cf690079673c5eb62d4b44d3e  # v0.0.4
+        uses: lfreleng-actions/go-audit-action@ac8a49fdf061af81fd1e5ac2ff5eeb2ab2572f32  # v0.0.5
         with:
           path_prefix: ${{ inputs.path_prefix }}
           # The audit tools carry their own minimum Go requirements
