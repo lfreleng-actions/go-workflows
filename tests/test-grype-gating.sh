@@ -10,9 +10,7 @@
 #     inputs and the release workflow the ones it takes (a release
 #     always gates and detects nothing), each with the agreed type and
 #     default;
-#   - all calls to each of repository-metadata-action and grype-scan-action
-#     share one commit SHA and version comment; the Grype version must
-#     meet its floor. In build-test the metadata step
+#   - in build-test the repository-metadata-action step
 #     detects only when grype_gate_when is
 #     'dependencies-changed', with the refspec, presets, patterns and
 #     path prefix passed through, and its job exports the verdict as
@@ -81,15 +79,12 @@ import sys
 import yaml
 
 METADATA_ACTION = "lfreleng-actions/repository-metadata-action"
-COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 METADATA_JOB = "repository-metadata"
 # Detection moved into repository-metadata-action; no workflow may
 # call the detector itself or carry its sidecar any more.
 DETECT_ACTION = "lfreleng-actions/dependency-change-action"
 RETIRED = ("dependency-change.json", "dependency-change-manifest")
 GRYPE_ACTION = "lfreleng-actions/grype-scan-action"
-# The validation jobs rely on validate-only mode and its rejection outcome.
-MIN_GRYPE_VERSION = "v0.6.2"
 CHECKOUT_ACTION = "actions/checkout"
 DOWNLOAD_ACTION = "actions/download-artifact"
 # The per-call suffix and the download's binding to the upload by ID
@@ -246,10 +241,6 @@ def check_metadata(doc, verify, problems):
         problems.append(f"jobs.{METADATA_JOB} does not call {METADATA_ACTION}")
         return
     where = f"jobs.{METADATA_JOB}.steps[{index}]"
-    if not COMMIT_SHA.fullmatch(str(step["uses"]).partition("@")[2]):
-        problems.append(
-            f"{where} does not pin {METADATA_ACTION} to a full commit SHA"
-        )
     given = step.get("with") or {}
     if not verify:
         if "dependency_change" in given:
@@ -498,109 +489,6 @@ def check_text(name, text):
     return problems
 
 
-def action_nodes(text, action):
-    """Return the 'uses' value node of each call to the action.
-
-    The calls are read from the composed YAML, so a comment or a run:
-    script that mentions the action is never taken for one. An alias
-    is one call.
-    """
-    nodes = []
-    seen = set()
-
-    def walk(node):
-        if id(node) in seen:
-            return
-        seen.add(id(node))
-        if isinstance(node, yaml.SequenceNode):
-            for item in node.value:
-                walk(item)
-        elif isinstance(node, yaml.MappingNode):
-            for key, value in node.value:
-                if (isinstance(key, yaml.ScalarNode) and key.value == "uses"
-                        and isinstance(value, yaml.ScalarNode)
-                        and action_name(value.value.strip()) == action):
-                    nodes.append(value)
-                walk(key)
-                walk(value)
-
-    root = yaml.compose(text)
-    if root is not None:
-        walk(root)
-    return nodes
-
-
-def action_pins(text, action):
-    """Check each action call at its own YAML source line.
-
-    Each call from action_nodes must sit on a plain
-    'uses: <action>@<sha>  # vX.Y.Z' line: a quoted or block scalar,
-    or one broken across lines, fails here rather than drop out of the
-    shared pin.
-
-    Return the problems and the (site, sha, tag) of each well-formed
-    call, for check_shared_pin.
-    """
-    lines = text.splitlines()
-    plain = re.compile(
-        r"[ \t]*(?:-[ \t]+)?uses:[ \t]+%s@([0-9a-f]{40})[ \t]+#[ \t]+"
-        r"(v\d+\.\d+\.\d+)(?:[ \t].*)?" % re.escape(action)
-    )
-    problems = []
-    pins = []
-    for node in action_nodes(text, action):
-        start, end = node.start_mark, node.end_mark
-        source = lines[start.line] if start.line < len(lines) else ""
-        site = f"line {start.line + 1} '{source.strip()}'"
-        match = None
-        if node.style is None and start.line == end.line:
-            match = plain.fullmatch(source)
-        if match is None or match.start(1) != start.column + len(action) + 1:
-            if start.line != end.line:
-                site += f" ({node.value!r})"
-            problems.append(
-                f"{site} does not pin {action} to a full commit SHA with a"
-                " '# vX.Y.Z' comment on a plain 'uses:' line"
-            )
-        else:
-            pins.append((site, match.group(1), match.group(2)))
-    return problems, pins
-
-
-def version_parts(tag):
-    return tuple(int(part) for part in tag[1:].split("."))
-
-
-def check_shared_pin(action, pins, minimum=None):
-    """Report each site that breaks pin agreement or the version floor."""
-    used = {(sha, tag) for calls in pins.values() for _, sha, tag in calls}
-    floor = version_parts(minimum) if minimum else None
-    problems = []
-    for name, calls in sorted(pins.items()):
-        for site, _, tag in calls:
-            if len(used) > 1:
-                problems.append(
-                    (name, f"{site}: the workflows use {len(used)} different"
-                           f" pins of {action}, not one")
-                )
-            if floor is not None and version_parts(tag) < floor:
-                problems.append(
-                    (name, f"{site}: {action} version {tag} is below"
-                           f" the minimum {minimum}")
-                )
-    return problems
-
-
-def check_action_pins(texts, action, minimum=None):
-    """Check the format and agreement of all calls across the workflows."""
-    problems = []
-    pins = {}
-    for name, text in texts.items():
-        malformed, pins[name] = action_pins(text, action)
-        problems.extend((name, problem) for problem in malformed)
-    return problems + check_shared_pin(action, pins, minimum)
-
-
 def input_default(doc, name):
     """A workflow input's default as the action receives it."""
     value = inputs_of(doc)[name].get("default", "")
@@ -766,15 +654,6 @@ def mutants(doc):
     d = copy.deepcopy(doc)
     inputs(d)["grype_dependency_ecosystems"]["default"] = "go"
     yield "ecosystems narrowed by default", d
-    # These tag and short-SHA fixtures exercise the parsed wiring check.
-    # The shared pin self-test covers drift between workflows.
-    d = copy.deepcopy(doc)
-    metadata(d)["uses"] = f"{METADATA_ACTION}@v0.5.5"
-    yield "metadata action pinned to a tag", d
-    d = copy.deepcopy(doc)
-    sha = str(metadata(doc)["uses"]).partition("@")[2]
-    metadata(d)["uses"] = f"{METADATA_ACTION}@{sha[:7]}"
-    yield "metadata action pinned to a short SHA", d
     d = copy.deepcopy(doc)
     metadata(d)["with"]["dependency_change"] = "true"
     yield "detection runs on always", d
@@ -981,175 +860,23 @@ def self_test(name, doc):
     return escaped
 
 
-def shared_pin_self_test(name, texts, action, minimum=None):
-    """Exercise pin agreement and format, and the floor where set."""
-    text = texts[name]
-    _, clean = action_pins(text, action)
-    if not clean:
-        print(f"::error::{name} has no well-formed {action} pin")
-        return 1
-    sha, tag = clean[0][1], clean[0][2]
-    # Synthetic fixture pins, deliberately distinct from the current ones.
-    other = different_sha(sha)
-    other_tag = "v0.0.1" if tag == "v0.0.0" else "v0.0.0"
-    copies = {
-        "re-pinned to another SHA": text.replace(f"@{sha}", f"@{other}"),
-        "re-tagged at the same SHA": re.sub(
-            r"(@%s\s+#\s+)%s\b" % (sha, re.escape(tag)),
-            lambda m: m.group(1) + other_tag, text,
-        ),
-    }
-    # Only the source lines of the action calls are rewritten below,
-    # so a run: script that mentions the reference, even on a 'uses:'
-    # line of its own, keeps parsing.
-    line = re.compile(
-        r"([ \t]*)(-[ \t]+)?uses:[ \t]+%s@%s(.*)"
-        % (re.escape(action), sha),
-    )
-
-    def on_calls(sub, source=text, *, first_only=False):
-        lines = source.split("\n")
-        indices = sorted({node.start_mark.line
-                          for node in action_nodes(source, action)})
-        for i in indices[:1] if first_only else indices:
-            match = line.fullmatch(lines[i])
-            if match:
-                lines[i] = sub(match)
-        return "\n".join(lines)
-
-    def reference(match, ref, tail):
-        return f"{match.group(1)}{match.group(2) or ''}uses: {ref}{tail}"
-
-    # A quoted reference must fail the format check, not drop out of
-    # the shared pin unseen.
-    quoted = {
-        f"quoted with {q} and re-pinned to another SHA": on_calls(
-            lambda m, q=q: reference(
-                m, f"{q}{action}@{other}{q}", m.group(3),
-            ),
-        )
-        for q in ("'", '"')
-    }
-    # Nor may a reference that spans lines: a block scalar, or a
-    # double-quoted one broken across lines. A step may open with
-    # '- uses:', so the list marker is kept and the continuation is
-    # indented past it. A commented-out pin line beside such a call
-    # must not stand in for it.
-    owner, _, repo = action.partition("/")
-
-    def spanning(first, rest, comment=False):
-        def sub(m):
-            lead, marker = m.group(1), m.group(2) or ""
-            indent = lead + " " * len(marker) + "  "
-            out = f"{lead}{marker}uses: {first}\n{indent}{rest}"
-            if comment:
-                out = (f"{lead}# uses: {action}@{sha}  # {tag}\n"
-                       + out)
-            return out
-        return on_calls(sub)
-
-    quoted.update({
-        "a block scalar re-pinned to another SHA": spanning(
-            ">-", f"{action}@{other}",
-        ),
-        "split across lines and re-pinned to another SHA": spanning(
-            f'"{owner}/\\', f'{repo}@{other}"',
-        ),
-        "a block scalar beside a commented-out pin line": spanning(
-            ">-", f"{action}@{sha}", comment=True,
-        ),
-        # A suffix would otherwise be cut from the tag the rule compares.
-        "a version comment with a suffix": re.sub(
-            r"(@%s\s+#\s+%s)\b" % (sha, re.escape(tag)),
-            lambda m: m.group(1) + "-rc.1", text,
-        ),
-    })
-    escaped = 0
-    for label, mutated in copies.items():
-        _, mutated_pins = action_pins(mutated, action)
-        found = check_shared_pin(
-            action, {name: clean, f"copy-of-{name}": mutated_pins},
-        )
-        if not mutated_pins or not found:
-            escaped += 1
-            print(f"::error::shared pin mutant not caught: {label}")
-    for label, mutated in quoted.items():
-        problems, _ = action_pins(mutated, action)
-        if mutated == text or not problems:
-            escaped += 1
-            print(f"::error::shared pin mutant not caught: {label}")
-    total = len(copies) + len(quoted)
-    if minimum is not None:
-        # A coordinated bump must pass, and a coordinated downgrade
-        # must fail on the floor, not on disagreement.
-        newer = f"v{version_parts(tag)[0] + 1}.0.0"
-
-        def all_rewritten(version):
-            return {
-                file: on_calls(
-                    lambda m: reference(m, f"{action}@{other}", f"  # {version}"),
-                    source,
-                )
-                for file, source in texts.items()
-            }
-
-        bumped = all_rewritten(newer)
-        if bumped == texts or check_action_pins(bumped, action, minimum):
-            escaped += 1
-            print(f"::error::{action} rejected a coordinated pin bump")
-        cases = [
-            ("one call re-pinned", {
-                **texts, name: on_calls(
-                    lambda m: reference(m, f"{action}@{other}", m.group(3)),
-                    first_only=True,
-                ),
-            }, "different pins"),
-            ("all calls below the floor", all_rewritten("v0.0.0"),
-             "below the minimum"),
-        ]
-        for label, ref, tail in (
-            ("tag instead of SHA", tag, f"  # {tag}"),
-            ("short SHA", sha[:7], f"  # {tag}"),
-            ("missing comment", sha, ""),
-        ):
-            mutated = on_calls(
-                lambda m: reference(m, f"{action}@{ref}", tail),
-                first_only=True,
-            )
-            cases.append((label, {**texts, name: mutated}, "full commit SHA"))
-        for label, mutated, expected in cases:
-            found = check_action_pins(mutated, action, minimum)
-            if not any(expected in problem for _, problem in found):
-                escaped += 1
-                print(f"::error::shared pin mutant not caught: {label}")
-        total += len(cases) + 1
-    print(f"{action} shared pin cases passed: {total - escaped}/{total}")
-    return escaped
-
-
 root = pathlib.Path(sys.argv[1])
 failures = 0
 docs = {}
-texts = {}
-pin_rules = ((METADATA_ACTION, None), (GRYPE_ACTION, MIN_GRYPE_VERSION))
+wiring = VERIFY | RELEASE
+expected = wiring | {CALLER}
 for workflow in sorted(root.glob("*.y*ml")):
+    if workflow.name not in expected:
+        continue
     text = workflow.read_text(encoding="utf-8")
-    texts[workflow.name] = text
     doc = yaml.safe_load(text)
-    problems = []
-    if workflow.name in VERIFY | RELEASE | {CALLER}:
-        docs[workflow.name] = doc
-    if workflow.name in VERIFY | RELEASE:
-        problems += check_text(workflow.name, text)
-        problems += check_doc(workflow.name, doc)
-    for problem in problems:
+    docs[workflow.name] = doc
+    if workflow.name not in wiring:
+        continue
+    for problem in check_text(workflow.name, text) + check_doc(workflow.name, doc):
         failures += 1
         print(f"::error file={workflow}::{problem}")
-for action, minimum in pin_rules:
-    for name, problem in check_action_pins(texts, action, minimum):
-        failures += 1
-        print(f"::error file={root / name}::{problem}")
-missing = (VERIFY | RELEASE | {CALLER}) - set(docs)
+missing = expected - docs.keys()
 if missing:
     print(f"::error::workflows not found in {root}: {sorted(missing)}")
     sys.exit(1)
@@ -1167,8 +894,6 @@ if failures:
     sys.exit(1)
 for name in sorted(VERIFY):
     failures += self_test(name, docs[name])
-    for action, minimum in pin_rules:
-        failures += shared_pin_self_test(name, texts, action, minimum)
 escaped = 0
 total = 0
 for label, mutant in caller_mutants(docs[CALLER]):

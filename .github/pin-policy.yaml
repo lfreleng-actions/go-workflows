@@ -1,0 +1,7 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+minimums:
+  # Requires validate-only mode, escaped log values and retried install.
+  lfreleng-actions/grype-scan-action: v0.6.2
