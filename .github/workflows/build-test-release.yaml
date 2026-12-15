@@ -7,21 +7,21 @@
 # Reproduces the canonical Linux Foundation release pipeline shape. The
 # repository-metadata job runs in parallel as an informational step.
 # The release-matrix job expands release_goos/release_goarch into a
-# GOOS×GOARCH build matrix. After build the audit jobs in { } run in
-# parallel; the tests then gate on them (gating inversion: on releases
-# the audits gate the expensive test suite), while checksums, signing
-# and attestation run alongside; publishing runs at the end:
-#   tag-validate -> release-matrix -> build
-#     -> { audit | sbom -> grype } -> tests
-#     -> checksums -> sign-artefacts
-#     -> attest
+# GOOS×GOARCH build matrix. After build, tests, audit and sbom -> grype
+# run concurrently; attachment evaluates their results independently.
+# Checksums/signing and attestation retain their existing order, and
+# publication runs at the end:
+#   gerrit-validate -> { tag-validate | release-matrix }
+#   { tag-validate | release-matrix } -> build
+#   build -> { tests | audit | sbom -> grype | cbom }
+#   build -> checksums -> sign-artefacts
+#   build -> attest
+#   { tests | audit | sbom | grype | checksums | sign-artefacts | attest }
 #     -> attach-artefacts -> promote-release
-#   build -> cbom
 #
-# The cbom leg hangs off build on its own edge because it is the one
-# exception to that gating inversion: it is informational, appears in
-# no other job's needs, and cannot fail the run. See the job for why
-# that is pinned rather than configurable.
+# The cbom leg hangs off build on its own edge and remains advisory:
+# it neither gates another job nor joins the release assets. See the
+# job for why that is pinned rather than configurable.
 #
 # Go module consumers fetch releases through the module proxy straight
 # from the tag, so this workflow attaches binary artefacts, checksums,
@@ -1538,9 +1538,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           bypass-repository: ${{ inputs.grype_bypass_repository }}
 
-  # Informational leg, and the one exception to this workflow's gating
-  # inversion: the audit legs gate the tests, but nothing gates on the
-  # CBOM and the CBOM gates nothing, so it never delays the release
+  # Informational, advisory leg: nothing gates on the CBOM and the CBOM
+  # gates nothing, so it never delays the release
   # chain and does not appear in the tests job's needs. It remains a
   # job in the run, though, and a run is not complete until every job
   # is, so a scan that outlasts every other branch does extend the
@@ -1690,19 +1689,12 @@ jobs:
   tests:
     name: 'Tests'
     runs-on: 'ubuntu-latest'
-    # Deferred until the audit operations (audit and Grype) pass, so
-    # the expensive test suite is skipped when either audit step fails
-    # (gating inversion: audits gate tests on releases). Disabled
-    # audit/SBOM jobs report 'skipped' and do not block the tests, but
-    # the direct sbom check keeps a genuine SBOM failure (which also
-    # skips Grype) gating the tests as before.
+    # Tests consume source, not audit results or signed artefacts.
+    # Attachment checks the test and audit results independently.
     needs:
       - 'build'
-      - 'audit'
-      - 'sbom'
-      - 'grype'
     # yamllint disable-line rule:line-length
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.audit.result == 'success' || (needs.audit.result == 'skipped' && !inputs.audit_enabled)) && (needs.sbom.result == 'success' || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled)) && (needs.grype.result == 'success' || (needs.grype.result == 'skipped' && (!inputs.grype_enabled || !inputs.sbom_enabled))) && inputs.tests_enabled }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.tests_enabled }}
     permissions:
       contents: read
     timeout-minutes: ${{ inputs.test_timeout_minutes }}

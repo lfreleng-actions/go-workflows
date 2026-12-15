@@ -173,9 +173,9 @@ self-test it takes 34–41 seconds, well inside the build. `needs: build`
 orders it after the build; it does its own checkout and reads no build
 output.
 
-In the release workflow this leg sits outside the gating inversion:
-it neither gates `tests` nor joins the release assets, because a job
-permitted to fail would attach its output at random.
+In the release workflow this leg remains advisory: it neither gates
+`tests` nor joins the release assets, because a job permitted to fail
+would attach its output at random.
 
 CBOM files upload as the `cbom-files` artefact with 45-day retention,
 matching the SBOM. The job writes reports under `RUNNER_TEMP`, never the
@@ -359,12 +359,13 @@ publish step exists.
 Job graph:
 
 ```text
-tag-validate -> release-matrix -> build (GOOS x GOARCH)
-build -> { audit | sbom -> grype } -> tests
-build -> cbom
-build -> checksums -> sign-artefacts
-build -> attest
-{ tests | checksums | sign-artefacts | attest }
+gerrit-validate -> { tag-validate | release-matrix }
+{ tag-validate | release-matrix } -> build -> {
+  tests | audit | sbom -> grype | cbom,
+  checksums -> sign-artefacts,
+  attest
+}
+{ tests | audit | sbom | grype | checksums | sign-artefacts | attest }
   -> attach-artefacts -> promote-release
 ```
 
@@ -380,12 +381,11 @@ build -> attest
 - `sign-artefacts` signs `checksums.txt` with cosign (keyless/OIDC),
   producing `checksums.txt.sigstore.json`
 - `attest` generates SLSA build provenance for the binaries
-- `audit`, `sbom` and `grype` mirror the build-test workflow; `tests`
-  gate on the audits (gating inversion: audits gate tests on releases);
-  jobs skipped via the `*_enabled` toggles never block the release,
-  while genuine failures always do
-- `cbom` mirrors the build-test workflow and stays outside that
-  inversion: it gates nothing, cannot fail the run, and uploads as a
+- After a successful build, `tests`, `audit` and `sbom -> grype` run
+  concurrently. `attach-artefacts` checks their results independently;
+  running tests earlier does not bypass the release audit gates.
+- `cbom` mirrors the build-test workflow and remains advisory: it
+  gates nothing, cannot fail the run, and uploads as a
   workflow artefact rather than a release asset
 - `attach-artefacts` uploads binaries, checksums, the signature bundle
   and SBOM files to the draft release; `promote-release` publishes it
