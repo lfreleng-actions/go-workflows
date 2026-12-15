@@ -137,7 +137,7 @@ repos:
       - id: basedpyright
 
   - repo: https://github.com/lfreleng-actions/gha-workflow-linter
-    rev: 7eb688357730fa2b4af178cf1a94fea5bf09a5b6  # frozen: v1.15.0
+    rev: 97ee7befe1d230ac7be508e5cdce778c23247ca8  # frozen: v1.16.0
     hooks:
       - id: gha-workflow-linter
       - id: gha-pin-policy
