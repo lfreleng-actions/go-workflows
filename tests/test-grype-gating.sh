@@ -33,6 +33,9 @@
 #   - testing.yaml's check job runs that validation at the same pin
 #     with build-test's defaults and a gate-when the action rejects,
 #     under continue-on-error, and asserts the rejection.
+#   - the release workflow runs tests after build without waiting for
+#     audit/SBOM/Grype, while attachment and promotion retain their
+#     independent release gates.
 #
 # Dynamic: the 'Validate grype_dependency_ecosystems input' step of
 # build-test's gerrit-validate, the one Grype-adjacent input the
@@ -42,7 +45,8 @@
 #
 # It then mutates a copy of build-test in each way the static check
 # must catch and expects every mutant to fail, so a check that passes
-# everything fails here too.
+# everything fails here too. A separate release mutation suite checks
+# the scheduling contract and the attachment/promotion gates.
 #
 # Usage: bash tests/test-grype-gating.sh [<workflows-dir>]
 #
@@ -457,6 +461,93 @@ def check_validate_step(doc, verify, problems):
         problems.append(f"{where} has no run script")
 
 
+RELEASE_TEST_IF = (
+    "${{ !cancelled() && needs.build.result == 'success'"
+    " && inputs.tests_enabled }}"
+)
+OLD_RELEASE_TEST_NEEDS = ["build", "audit", "sbom", "grype"]
+OLD_RELEASE_TEST_IF = (
+    "${{ !cancelled() && needs.build.result == 'success'"
+    " && (needs.audit.result == 'success' || (needs.audit.result == 'skipped'"
+    " && !inputs.audit_enabled))"
+    " && (needs.sbom.result == 'success' || (needs.sbom.result == 'skipped'"
+    " && !inputs.sbom_enabled))"
+    " && (needs.grype.result == 'success' || (needs.grype.result == 'skipped'"
+    " && (!inputs.grype_enabled || !inputs.sbom_enabled)))"
+    " && inputs.tests_enabled }}"
+)
+ATTACH_NEEDS = {
+    "tag-validate", "release-matrix", "build", "tests", "audit", "sbom",
+    "grype", "checksums", "sign-artefacts", "attest",
+}
+ATTACH_IF = (
+    "${{ !cancelled() && needs.build.result == 'success'"
+    " && contains(fromJSON('[\"success\", \"skipped\"]'),"
+    " needs.tests.result)"
+    " && (needs.audit.result == 'success'"
+    " || (needs.audit.result == 'skipped' && !inputs.audit_enabled))"
+    " && (needs.sbom.result == 'success'"
+    " || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))"
+    " && (needs.grype.result == 'success'"
+    " || (needs.grype.result == 'skipped'"
+    " && (!inputs.grype_enabled || !inputs.sbom_enabled)))"
+    " && (needs.checksums.result == 'success'"
+    " || needs.checksums.result == 'skipped')"
+    " && (needs.sign-artefacts.result == 'success'"
+    " || needs.sign-artefacts.result == 'skipped')"
+    " && (needs.attest.result == 'success'"
+    " || needs.attest.result == 'skipped') }}"
+)
+PROMOTE_NEEDS = {"tag-validate", "attach-artefacts"}
+
+
+def normalized_needs(job):
+    """Return a job's needs as a list, normalizing the scalar form."""
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
+
+
+def normalized_expression(value):
+    """Normalize formatting whitespace in a workflow expression."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def check_release_test_scheduling(doc):
+    """Return scheduling and publication-gate contract violations."""
+    problems = []
+    jobs = doc.get("jobs") or {}
+    tests = jobs.get("tests")
+    if not isinstance(tests, dict):
+        return ["release workflow has no tests job"]
+    if normalized_needs(tests) != ["build"]:
+        problems.append("release tests must need only build")
+    if normalized_expression(tests.get("if")) != normalized_expression(
+        RELEASE_TEST_IF
+    ):
+        problems.append("release tests condition differs from the concurrency contract")
+
+    attach = jobs.get("attach-artefacts")
+    if not isinstance(attach, dict):
+        problems.append("release workflow has no attach-artefacts job")
+    else:
+        if set(normalized_needs(attach)) != ATTACH_NEEDS:
+            problems.append("attach-artefacts dependencies changed")
+        if normalized_expression(attach.get("if")) != normalized_expression(
+            ATTACH_IF
+        ):
+            problems.append("attach-artefacts condition changed")
+
+    promote = jobs.get("promote-release")
+    if not isinstance(promote, dict):
+        problems.append("release workflow has no promote-release job")
+    else:
+        if set(normalized_needs(promote)) != PROMOTE_NEEDS:
+            problems.append("promote-release dependencies changed")
+        if "if" in promote:
+            problems.append("promote-release must retain its implicit success guard")
+    return problems
+
+
 def check_doc(name, doc):
     """Return the list of problems in one parsed workflow."""
     verify = name in VERIFY
@@ -477,6 +568,8 @@ def check_doc(name, doc):
     check_retired(doc, problems)
     check_grype_step(doc, verify, problems)
     check_validate_step(doc, verify, problems)
+    if name in RELEASE:
+        problems.extend(check_release_test_scheduling(doc))
     return problems
 
 
@@ -846,6 +939,86 @@ def caller_mutants(caller):
     yield "check job checks out", d
 
 
+def release_mutants(doc):
+    """Yield release scheduling, attachment and promotion gate mutants."""
+    def job(d, name):
+        return d["jobs"][name]
+
+    d = copy.deepcopy(doc)
+    job(d, "tests")["needs"] = OLD_RELEASE_TEST_NEEDS
+    yield "old test prerequisites", d
+    d = copy.deepcopy(doc)
+    job(d, "tests")["if"] = OLD_RELEASE_TEST_IF
+    yield "old test condition", d
+    for prerequisite in (
+        "audit", "sbom", "grype", "checksums", "sign-artefacts", "attest",
+    ):
+        d = copy.deepcopy(doc)
+        job(d, "tests")["needs"].append(prerequisite)
+        yield f"tests need {prerequisite}", d
+    d = copy.deepcopy(doc)
+    job(d, "tests")["needs"].remove("build")
+    yield "tests no longer need build", d
+    for term, label in (
+        ("!cancelled() && ", "cancellation guard"),
+        ("needs.build.result == 'success' && ", "build-success guard"),
+        (" && inputs.tests_enabled", "tests-enabled guard"),
+    ):
+        d = copy.deepcopy(doc)
+        job(d, "tests")["if"] = job(d, "tests")["if"].replace(term, "")
+        yield f"tests condition drops {label}", d
+
+    for prerequisite in ("tests", "audit", "sbom", "grype"):
+        d = copy.deepcopy(doc)
+        job(d, "attach-artefacts")["needs"].remove(prerequisite)
+        yield f"attachment drops {prerequisite}", d
+    for guard, label, bypass in (
+        (
+            "contains(fromJSON('[\"success\", \"skipped\"]'), needs.tests.result)",
+            "tests result guard",
+            "true",
+        ),
+        (
+            "(needs.audit.result == 'success' || "
+            "(needs.audit.result == 'skipped' && !inputs.audit_enabled))",
+            "audit toggle guard",
+            "(needs.audit.result == 'success' || needs.audit.result == 'skipped')",
+        ),
+        (
+            "(needs.sbom.result == 'success' || "
+            "(needs.sbom.result == 'skipped' && !inputs.sbom_enabled))",
+            "SBOM toggle guard",
+            "(needs.sbom.result == 'success' || needs.sbom.result == 'skipped')",
+        ),
+        (
+            "(needs.grype.result == 'success' || "
+            "(needs.grype.result == 'skipped' "
+            "&& (!inputs.grype_enabled || !inputs.sbom_enabled)))",
+            "Grype enable-toggle guard",
+            "(needs.grype.result == 'success' || needs.grype.result == 'skipped')",
+        ),
+    ):
+        for mutation, description in (
+            ("", "removed"),
+            (bypass, "bypassed"),
+        ):
+            d = copy.deepcopy(doc)
+            expression = normalized_expression(
+                job(d, "attach-artefacts")["if"]
+            )
+            job(d, "attach-artefacts")["if"] = expression.replace(
+                f" && {guard}", f" && {mutation}" if mutation else ""
+            )
+            yield f"attachment {label} {description}", d
+
+    d = copy.deepcopy(doc)
+    job(d, "promote-release")["needs"].remove("attach-artefacts")
+    yield "promotion drops attachment prerequisite", d
+    d = copy.deepcopy(doc)
+    job(d, "promote-release")["if"] = "${{ always() }}"
+    yield "promotion bypasses implicit success guard", d
+
+
 def self_test(name, doc):
     """Expect every mutant of the verify workflow to fail."""
     escaped = 0
@@ -857,6 +1030,35 @@ def self_test(name, doc):
             escaped += 1
             print(f"::error::mutant not caught: {label}")
     print(f"Mutants of {name} caught: {total - escaped}/{total}")
+    return escaped
+
+
+def release_self_test(name, doc):
+    """Check release positive controls and expect every release mutant to fail."""
+    positive = yaml.safe_load(yaml.safe_dump(copy.deepcopy(doc)))
+    if check_release_test_scheduling(positive):
+        print(f"::error file={name}::intended release YAML failed its positive control")
+        return 1
+    folded = copy.deepcopy(doc)
+    folded["jobs"]["tests"]["if"] = (
+        "${{ !cancelled() &&\n"
+        "    needs.build.result == 'success' &&\n"
+        "    inputs.tests_enabled }}"
+    )
+    folded = yaml.safe_load(yaml.safe_dump(folded))
+    if check_release_test_scheduling(folded):
+        print(f"::error file={name}::folded test condition failed its positive control")
+        return 1
+
+    escaped = 0
+    total = 0
+    for label, mutant in release_mutants(doc):
+        total += 1
+        round_trip = yaml.safe_load(yaml.safe_dump(mutant))
+        if not check_release_test_scheduling(round_trip):
+            escaped += 1
+            print(f"::error::release mutant not caught: {label}")
+    print(f"Release mutants of {name} caught: {total - escaped}/{total}")
     return escaped
 
 
@@ -894,6 +1096,8 @@ if failures:
     sys.exit(1)
 for name in sorted(VERIFY):
     failures += self_test(name, docs[name])
+for name in sorted(RELEASE):
+    failures += release_self_test(name, docs[name])
 escaped = 0
 total = 0
 for label, mutant in caller_mutants(docs[CALLER]):
