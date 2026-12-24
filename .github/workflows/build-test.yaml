@@ -1229,7 +1229,7 @@ jobs:
       - name: 'Generate SBOM'
         id: sbom
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/sbom-action@c72accdbe6dfdabcf1d21c617d23aef46ca785cd  # v0.10.2
+        uses: lfreleng-actions/sbom-action@64de1d9012753f5b31e8950fb222c7e8c476fd0c  # v0.10.3
         with:
           path_prefix: ${{ inputs.path_prefix }}
           filename_prefix: 'sbom-cyclonedx'
